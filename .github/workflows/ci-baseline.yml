@@ -1,0 +1,194 @@
+name: CI Baseline - WordPress Automation
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+      - develop
+
+jobs:
+  build-and-sanity-check:
+    name: Build and Check Docker Configuration
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Create secure .env file for testing
+        env:
+          MARIADB_ROOT_PASSWORD: ${{ secrets.MARIADB_ROOT_PASSWORD }}
+          WORDPRESS_DB_PASSWORD: ${{ secrets.WORDPRESS_DB_PASSWORD }}
+        run: |
+          echo "Tạo file .env ảo từ GitHub Secrets để test..."
+          echo "MARIADB_ROOT_PASSWORD=$MARIADB_ROOT_PASSWORD" >> .env
+          echo "WORDPRESS_DB_PASSWORD=$WORDPRESS_DB_PASSWORD" >> .env
+          echo "WORDPRESS_DB_USER=wordpress" >> .env
+          echo "WORDPRESS_DB_NAME=wordpress_db" >> .env
+          echo "WORDPRESS_PORT=8080" >> .env
+
+      - name: Verify Docker Compose Configuration
+        run: docker compose config
+        
+      - name: Build Docker Images (Dry Run)
+        run: docker compose build
+
+  sonarcloud-scan:
+    name: SonarCloud Code Analysis
+    runs-on: ubuntu-latest
+    needs: build-and-sanity-check 
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  
+          
+      - name: Run SonarCloud Scan
+        uses: SonarSource/sonarcloud-github-action@v3.1.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} 
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }} 
+
+  e2e-testing:
+    name: Playwright E2E Tests
+    runs-on: self-hosted
+    needs: build-and-sanity-check
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Create .env file
+        env:
+          MARIADB_ROOT_PASSWORD: ${{ secrets.MARIADB_ROOT_PASSWORD }}
+          WORDPRESS_DB_PASSWORD: ${{ secrets.WORDPRESS_DB_PASSWORD }}
+        run: |
+          echo "MARIADB_ROOT_PASSWORD=$MARIADB_ROOT_PASSWORD" >> .env
+          echo "WORDPRESS_DB_PASSWORD=$WORDPRESS_DB_PASSWORD" >> .env
+          echo "WORDPRESS_DB_USER=wordpress" >> .env
+          echo "WORDPRESS_DB_NAME=wordpress_db" >> .env
+          echo "WORDPRESS_PORT=8080" >> .env
+
+      - name: Setup NodeJS
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Jest Unit Tests
+        run: npm test
+
+      - name: Stop old containers if any
+        run: docker compose down --remove-orphans || true
+
+      - name: Start Docker Services
+        run: docker compose up -d
+
+      - name: Wait for WordPress to be ready
+        run: |
+          echo "Chờ WordPress khởi động..."
+          for i in $(seq 1 24); do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080 || echo "000")
+            echo "Lần $i: HTTP $STATUS"
+            if [ "$STATUS" = "200" ] || [ "$STATUS" = "302" ] || [ "$STATUS" = "301" ]; then
+              echo "WordPress đã sẵn sàng!"
+              exit 0
+            fi
+            docker compose ps
+            sleep 10
+          done
+          echo "=== TIMEOUT - In logs để debug ==="
+          docker compose logs --tail=50
+          exit 1
+
+      - name: Install Playwright Browsers & Dependencies
+        run: npx playwright install --with-deps
+
+      - name: Run Playwright Tests
+        run: npx playwright test
+
+      - name: Upload Playwright Report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7
+
+      - name: Stop Docker Services
+        if: always()
+        run: docker compose down
+
+  deploy-staging:
+    name: Deploy to Ubuntu VM (Staging)
+    runs-on: self-hosted
+    needs: e2e-testing
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Create .env file
+        env:
+          MARIADB_ROOT_PASSWORD: ${{ secrets.MARIADB_ROOT_PASSWORD }}
+          WORDPRESS_DB_PASSWORD: ${{ secrets.WORDPRESS_DB_PASSWORD }}
+        run: |
+          echo "MARIADB_ROOT_PASSWORD=$MARIADB_ROOT_PASSWORD" >> .env
+          echo "WORDPRESS_DB_PASSWORD=$WORDPRESS_DB_PASSWORD" >> .env
+          echo "WORDPRESS_DB_USER=wordpress" >> .env
+          echo "WORDPRESS_DB_NAME=wordpress_db" >> .env
+          echo "WORDPRESS_PORT=8080" >> .env
+
+      - name: Deploy Application
+        run: |
+          echo "Đang tiến hành Deploy trực tiếp trên Runner..."
+          docker compose up -d --build
+
+  deploy-production:
+    name: Deploy to Production
+    runs-on: self-hosted
+    needs: deploy-staging
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Create .env file
+        env:
+          MARIADB_ROOT_PASSWORD: ${{ secrets.MARIADB_ROOT_PASSWORD }}
+          WORDPRESS_DB_PASSWORD: ${{ secrets.WORDPRESS_DB_PASSWORD }}
+        run: |
+          echo "MARIADB_ROOT_PASSWORD=$MARIADB_ROOT_PASSWORD" >> .env
+          echo "WORDPRESS_DB_PASSWORD=$WORDPRESS_DB_PASSWORD" >> .env
+          echo "WORDPRESS_DB_USER=wordpress" >> .env
+          echo "WORDPRESS_DB_NAME=wordpress_db" >> .env
+          echo "WORDPRESS_PORT=9090" >> .env
+
+      - name: Stop old production containers
+        run: docker compose -f docker-compose.production.yml -p production down --remove-orphans || true
+
+      - name: Deploy Production Application
+        run: |
+          echo "Đang deploy lên môi trường Production..."
+          docker compose -f docker-compose.production.yml -p production up -d --build
+          echo "Production deployed tại http://localhost:9090"
+
+      - name: Verify Production is running
+        run: |
+          echo "Kiểm tra Production..."
+          for i in $(seq 1 12); do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:9090 || echo "000")
+            echo "Lần $i: HTTP $STATUS"
+            if [ "$STATUS" = "200" ] || [ "$STATUS" = "302" ] || [ "$STATUS" = "301" ]; then
+              echo "Production đang chạy thành công!"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Production không phản hồi!"
+          docker compose -p production logs --tail=50
+          exit 1
