@@ -1,0 +1,98 @@
+services:
+  db:
+    image: mariadb:10.6
+    container_name: production-db-1
+    restart: always
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
+      MARIADB_DATABASE: ${WORDPRESS_DB_NAME}
+      MARIADB_USER: ${WORDPRESS_DB_USER}
+      MARIADB_PASSWORD: ${WORDPRESS_DB_PASSWORD}
+    volumes:
+      - production_db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      start_period: 10s
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: loki
+      options:
+        loki-url: "http://localhost:3101/loki/api/v1/push"
+        loki-external-labels: "service=db,env=production,project=devops_ck"
+
+  wordpress:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: production-wordpress-1
+    restart: always
+    ports:
+      - "9090:80"
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_USER: ${WORDPRESS_DB_USER}
+      WORDPRESS_DB_PASSWORD: ${WORDPRESS_DB_PASSWORD}
+      WORDPRESS_DB_NAME: ${WORDPRESS_DB_NAME}
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - production_wp_data:/var/www/html
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80"]
+      start_period: 30s
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: loki
+      options:
+        loki-url: "http://localhost:3101/loki/api/v1/push"
+        loki-external-labels: "service=wordpress,env=production,project=devops_ck"
+
+  loki:
+    image: grafana/loki:2.9.0
+    container_name: production-loki-1
+    restart: always
+    ports:
+      - "3101:3100"
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - production_loki_data:/loki
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --tries=1 -O- http://localhost:3100/ready | grep -q ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  grafana:
+    image: grafana/grafana:10.4.0
+    container_name: production-grafana-1
+    restart: always
+    ports:
+      - "3001:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin123}
+      - GF_PATHS_PROVISIONING=/etc/grafana/provisioning
+    volumes:
+      - production_grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning
+    depends_on:
+      loki:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  production_db_data:
+  production_wp_data:
+  production_loki_data:
+  production_grafana_data:

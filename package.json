@@ -1,0 +1,28 @@
+{
+  "name": "devops_ck",
+  "version": "1.0.0",
+  "description": "CI/CD cho hệ thống wordpress\r <img width=\"3161\" height=\"521\" alt=\"Pipeline drawio\" src=\"https://github.com/user-attachments/assets/49027cd2-0942-483e-98ff-0085ed1e8aa6\" />",
+  "main": "index.js",
+  "scripts": {
+    "test": "jest",
+    "test:e2e": "playwright test",
+    "test:all": "npm run test && npm run test:e2e"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Supzxjee/devops_ck.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/Supzxjee/devops_ck/issues"
+  },
+  "homepage": "https://github.com/Supzxjee/devops_ck#readme",
+  "devDependencies": {
+    "@playwright/test": "^1.60.0",
+    "@types/node": "^25.8.0",
+    "jest": "^30.0.0"
+  }
+}

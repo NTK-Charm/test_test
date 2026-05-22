@@ -1,0 +1,30 @@
+# Environment variables
+.env
+.env.*
+!.env.example
+!.env.staging.example
+!.env.production.example
+
+# Logs
+*.log
+logs/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Docker overrides
+/docker-compose.override.yml
+
+# Security
+*.pem
+*.key
+*.crt
+
+# Playwright
+node_modules/
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+/playwright/.auth/
